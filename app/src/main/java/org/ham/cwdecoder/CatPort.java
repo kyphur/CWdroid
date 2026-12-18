@@ -23,7 +23,9 @@ final class CatPort implements Runnable {
     static final int QMX_VID = 0x0483, QMX_PID = 0xA34C;  // QRP Labs QMX / QMX+
 
     /** Which CAT dialect this radio speaks. */
-    enum Kind { YAESU, KENWOOD }
+    static final int X6100_VID = 0x1A86, X6100_PID = 0x55D2;   // Xiegu X6100: WCH CH342 dual serial
+
+    enum Kind { YAESU, KENWOOD, ICOM }
 
     final Kind kind;
     /** Radio name for the top bar. */
@@ -66,7 +68,9 @@ final class CatPort implements Runnable {
     CatPort(UsbManager um, UsbDevice dev) {
         this.um = um;
         this.dev = dev;
-        kind = (dev.getVendorId() == VID && dev.getProductId() == PID) ? Kind.YAESU : Kind.KENWOOD;
+        if (dev.getVendorId() == VID && dev.getProductId() == PID) kind = Kind.YAESU;
+        else if (dev.getVendorId() == X6100_VID && dev.getProductId() == X6100_PID) kind = Kind.ICOM;
+        else kind = Kind.KENWOOD;
         if (kind == Kind.KENWOOD) pitchHz = 700;   // owner's QMX sidetone; the QMX has no pitch query
     }
 
@@ -75,6 +79,7 @@ final class CatPort implements Runnable {
         for (UsbDevice d : um.getDeviceList().values()) {
             if (d.getVendorId() == VID && d.getProductId() == PID) return d;
             if (d.getVendorId() == QMX_VID && d.getProductId() == QMX_PID) return d;
+            if (d.getVendorId() == X6100_VID && d.getProductId() == X6100_PID) return d;
         }
         return null;
     }
@@ -128,11 +133,28 @@ final class CatPort implements Runnable {
 
     /** QMX: USB CDC-ACM serial port (115200 8N1, DTR+RTS on, as PanQMX does). */
     private boolean openCdc() {
+        return openCdc(0, 115200, 0x03);
+    }
+
+    /** Number of CDC serial ports on the device. */
+    private int cdcPorts() {
+        int n = 0;
+        for (int i = 0; i < dev.getInterfaceCount(); i++) {
+            UsbInterface f = dev.getInterface(i);
+            if (f.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA && f.getAlternateSetting() == 0) n++;
+        }
+        return n;
+    }
+
+    /** Opens the {@code nth} CDC serial port. {@code lines}: bit 0 DTR, bit 1 RTS. */
+    private boolean openCdc(int nth, int baud, int lines) {
         close();
         UsbInterface data = null, ctrl = null;
+        int seen = 0;
         for (int i = 0; i < dev.getInterfaceCount(); i++) {
             UsbInterface f = dev.getInterface(i);
             if (f.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA && f.getAlternateSetting() == 0) {
+                if (seen++ < nth) continue;
                 data = f;
                 break;
             }
@@ -156,9 +178,9 @@ final class CatPort implements Runnable {
         intf = data;
         cdcCtrl = ctrl;
         if (ctrl != null) {
-            byte[] lc = {0x00, (byte) 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 8N1
+            byte[] lc = {(byte) baud, (byte) (baud >> 8), (byte) (baud >> 16), (byte) (baud >> 24), 0, 0, 8};   // 8N1
             conn.controlTransfer(0x21, 0x20, 0, ctrl.getId(), lc, 7, 500);
-            conn.controlTransfer(0x21, 0x22, 0x03, ctrl.getId(), null, 0, 500);
+            conn.controlTransfer(0x21, 0x22, lines, ctrl.getId(), null, 0, 500);
         }
         return true;
     }
@@ -211,7 +233,8 @@ final class CatPort implements Runnable {
     public void run() {
         // keep trying: the radio may be off or still starting up
         while (running) {
-            if (kind == Kind.KENWOOD) runQmx();
+            if (kind == Kind.ICOM) runIcom();
+            else if (kind == Kind.KENWOOD) runQmx();
             else runYaesu();
             ok = false;
             for (int i = 0; i < 40 && running; i++) {
@@ -221,6 +244,155 @@ final class CatPort implements Runnable {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------ Icom CI-V (Xiegu X6100)
+
+    private int civAddr = 0x70;
+    private final java.io.ByteArrayOutputStream civBuf = new java.io.ByteArrayOutputStream();
+
+    private void civSend(int... body) {
+        byte[] b = new byte[body.length + 5];
+        b[0] = (byte) 0xFE;
+        b[1] = (byte) 0xFE;
+        b[2] = (byte) civAddr;
+        b[3] = (byte) 0xE0;
+        for (int i = 0; i < body.length; i++) b[4 + i] = (byte) body[i];
+        b[b.length - 1] = (byte) 0xFD;
+        conn.bulkTransfer(out, b, b.length, 300);
+    }
+
+    /**
+     * Waits for a CI-V frame from the radio to us whose command is {@code cmd}
+     * (and sub-command {@code sub}, or -1). Returns the data after them, or null.
+     * Our own echoed commands and frames for other stations are skipped.
+     */
+    private byte[] civReply(int cmd, int sub, int ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            byte[] a = civBuf.toByteArray();
+            int start = -1;
+            for (int i = 0; i + 1 < a.length; i++) {
+                if (a[i] == (byte) 0xFE && a[i + 1] == (byte) 0xFE) {
+                    start = i;
+                    break;
+                }
+            }
+            int stop = -1;
+            if (start >= 0) for (int i = start + 2; i < a.length; i++) if (a[i] == (byte) 0xFD) { stop = i; break; }
+            if (start >= 0 && stop > 0) {
+                civBuf.reset();
+                civBuf.write(a, stop + 1, a.length - stop - 1);
+                int p = start;
+                while (p < stop && a[p] == (byte) 0xFE) p++;   // some radios send extra FEs
+                if (stop - p >= 3 && (a[p] & 0xFF) == 0xE0) {
+                    int from = a[p + 1] & 0xFF, c = a[p + 2] & 0xFF;
+                    if (c == 0xFA) return null;   // NG: radio refused the command
+                    int d = p + 3;
+                    if (c == cmd && (sub < 0 || (d < stop && (a[d] & 0xFF) == sub))) {
+                        civAddr = from;
+                        if (sub >= 0) d++;
+                        return java.util.Arrays.copyOfRange(a, d, stop);
+                    }
+                }
+                continue;
+            }
+            int n = conn.bulkTransfer(in, rbuf, rbuf.length, 50);
+            if (n > 0) civBuf.write(rbuf, 0, n);
+        }
+        return null;
+    }
+
+    private byte[] civQuery(int cmd, int sub) {
+        civBuf.reset();
+        if (sub >= 0) civSend(cmd, sub);
+        else civSend(cmd);
+        return civReply(cmd, sub, 300);
+    }
+
+    private static int bcd(int b) {
+        return ((b >> 4) & 0xF) * 10 + (b & 0xF);
+    }
+
+    /** 2-byte BCD level 0000-0255. */
+    private static int civLevel(byte[] d) {
+        if (d == null || d.length < 2) return -1;
+        return bcd(d[0] & 0xFF) * 100 + bcd(d[1] & 0xFF);
+    }
+
+    /**
+     * Xiegu X6100: Icom-style CI-V over its CH342 serial chip. Queries only:
+     * 03 (frequency), 04 (mode), 14 09 (CW pitch), 14 02 (RF gain); and the
+     * one set command 14 02 (RF gain) when the operator moves the slider.
+     * DTR and RTS are held OFF so the lines can never key the radio.
+     */
+    private void runIcom() {
+        int[] bauds = {19200, 115200, 9600, 38400, 4800};
+        int[] addrs = {0x70, 0xA4, 0x94, 0x00};
+        int ports = Math.max(1, cdcPorts());
+        boolean found = false;
+        for (int bi = 0; bi < bauds.length && running && !found; bi++) {
+            for (int pi = 0; pi < ports && running && !found; pi++) {
+                status = "Radio: trying CI-V port " + pi + " at " + bauds[bi] + " baud…";
+                if (!openCdc(pi, bauds[bi], 0x00)) continue;
+                for (int ai = 0; ai < addrs.length && !found; ai++) {
+                    civAddr = addrs[ai];
+                    byte[] f = civQuery(0x03, -1);
+                    if (f != null && f.length >= 5) {
+                        Log.i(TAG, "CAT found: CI-V port " + pi + ", " + bauds[bi] + " baud, radio address 0x"
+                                + Integer.toHexString(civAddr));
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            status = "Radio: no CI-V answer – is the radio on? (retrying)";
+            close();
+            return;
+        }
+        radioName = "X6100";
+        ok = true;
+        int rg = civLevel(civQuery(0x14, 0x02));
+        hasRfGain = rg >= 0;
+        if (hasRfGain) rfGain = rg;
+        int fails = 0;
+        while (running) {
+            int w = wantRf;
+            if (w >= 0) {
+                wantRf = -1;
+                civSend(0x14, 0x02, ((w / 100) << 4) | 0, (((w / 10) % 10) << 4) | (w % 10));
+                civReply(0xFB, -1, 200);   // OK
+                rfGain = w;
+            }
+            byte[] f = civQuery(0x03, -1);
+            if (f == null || f.length < 5) {
+                if (++fails > 5) status = "Radio: CAT not answering";
+                if (fails > 20) break;
+            } else {
+                fails = 0;
+                long hz = 0, mul = 1;
+                for (int i = 0; i < 5; i++) {
+                    hz += bcd(f[i] & 0xFF) * mul;
+                    mul *= 100;
+                }
+                dialHz = hz;
+                byte[] m = civQuery(0x04, -1);
+                if (m != null && m.length >= 1) mode = (char) m[0];
+                int pt = civLevel(civQuery(0x14, 0x09));
+                if (pt >= 0) pitchHz = 300 + Math.round(pt * 600 / 255f / 5) * 5;
+                if (hasRfGain && wantRf < 0 && System.currentTimeMillis() - rfSetAt > 1000) {
+                    int v = civLevel(civQuery(0x14, 0x02));
+                    if (v >= 0) rfGain = v;
+                }
+                status = null;
+            }
+            try {
+                for (int i = 0; i < 10 && running && wantRf < 0; i++) Thread.sleep(25);
+            } catch (InterruptedException ignored) {
+            }
+        }
+        close();
     }
 
     /**
@@ -350,6 +522,19 @@ final class CatPort implements Runnable {
 
     String modeName() {
         char m = mode;
+        if (kind == Kind.ICOM) {
+            switch ((int) m) {
+                case 0x00: return "LSB";
+                case 0x01: return "USB";
+                case 0x02: return "AM";
+                case 0x03: return "CW";
+                case 0x04: return "RTTY";
+                case 0x05: return "FM";
+                case 0x07: return "CW-R";
+                case 0x08: return "RTTY-R";
+                default: return "";
+            }
+        }
         if (kind == Kind.KENWOOD) {
             switch (m) {
                 case '1': return "LSB";
@@ -369,6 +554,15 @@ final class CatPort implements Runnable {
     /** Mode as a Yaesu code, so one set of rules covers both kinds. */
     private char yaesuMode() {
         if (kind == Kind.YAESU) return mode;
+        if (kind == Kind.ICOM) {
+            switch ((int) mode) {
+                case 0x03: return '3';   // CW (upper)
+                case 0x07: return '7';   // CW-R (lower)
+                case 0x01: case 0x04: return '2';
+                case 0x00: case 0x08: return '1';
+                default: return 0;
+            }
+        }
         switch (mode) {
             case '3': return '3';   // CW (upper)
             case '7': return '7';   // CW-R (lower)

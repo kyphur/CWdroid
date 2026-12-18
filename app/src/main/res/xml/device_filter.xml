@@ -4,4 +4,6 @@
     <usb-device vendor-id="4292" product-id="60016" />
     <!-- QRP Labs QMX / QMX+ -->
     <usb-device vendor-id="1155" product-id="41804" />
+    <!-- Xiegu X6100: WCH CH342 dual serial -->
+    <usb-device vendor-id="6790" product-id="21970" />
 </resources>
