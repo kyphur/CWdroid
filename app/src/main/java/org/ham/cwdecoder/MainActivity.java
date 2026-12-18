@@ -55,6 +55,8 @@ public final class MainActivity extends Activity {
     private final Handler h = new Handler(Looper.getMainLooper());
     private long lastLog;
     private boolean resumed;
+    /** Phone-sized screen (narrowest side under 600 dp): two-line top bar, smaller text. */
+    private boolean phone;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -69,6 +71,7 @@ public final class MainActivity extends Activity {
         f.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED);
         registerReceiver(usbRx, f, RECEIVER_EXPORTED);
         prefs = getSharedPreferences("cw", MODE_PRIVATE);
+        phone = getResources().getConfiguration().smallestScreenWidthDp < 600;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -86,22 +89,32 @@ public final class MainActivity extends Activity {
         title.setText("CW Decoder");
         title.setTextColor(0xFFFFD84A);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        title.setPadding(dp(6), 0, dp(18), 0);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, phone ? 18 : 22);
+        title.setPadding(dp(6), 0, dp(phone ? 12 : 18), 0);
         bar.addView(title);
 
         radio = new TextView(this);
         radio.setTextColor(0xFF5FE0FF);
         radio.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
-        radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, phone ? 20 : 24);
         radio.setPadding(0, 0, dp(18), 0);
         bar.addView(radio);
 
         status = new TextView(this);
         status.setTextColor(0xFFDDE6F0);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, phone ? 13 : 16);
         status.setMaxLines(2);
-        bar.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        // On a phone the status and buttons go on a second line under the title and dial.
+        LinearLayout row2 = bar;
+        if (phone) {
+            row2 = new LinearLayout(this);
+            row2.setOrientation(LinearLayout.HORIZONTAL);
+            row2.setGravity(Gravity.CENTER_VERTICAL);
+            row2.setBackgroundColor(0xFF151A21);
+            row2.setPadding(pad, 0, pad, pad);
+            status.setPadding(dp(6), 0, 0, 0);
+        }
+        row2.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
         spkBtn = button("Speaker", v -> {
             boolean on = !prefs.getBoolean("monitor", false);
@@ -112,24 +125,25 @@ public final class MainActivity extends Activity {
             }
             showSpeaker();
         });
-        bar.addView(spkBtn);
-        bar.addView(button("Clear", v -> {
+        row2.addView(spkBtn);
+        row2.addView(button("Clear", v -> {
             if (eng != null) eng.skim.clearText();
         }));
-        bar.addView(button("A−", v -> textSize(-3)));
-        bar.addView(button("A+", v -> textSize(3)));
+        row2.addView(button("A−", v -> textSize(-3)));
+        row2.addView(button("A+", v -> textSize(3)));
         root.addView(bar);
+        if (phone) root.addView(row2);
 
         // RF gain row (sets the radio's RF gain over CAT)
         rfRow = new LinearLayout(this);
         rfRow.setOrientation(LinearLayout.HORIZONTAL);
         rfRow.setGravity(Gravity.CENTER_VERTICAL);
         rfRow.setBackgroundColor(0xFF151A21);
-        rfRow.setPadding(dp(14), 0, dp(14), dp(6));
+        rfRow.setPadding(dp(phone ? 8 : 14), 0, dp(phone ? 8 : 14), dp(6));
         rfLabel = new TextView(this);
         rfLabel.setTextColor(0xFFDDE6F0);
-        rfLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        rfLabel.setMinWidth(dp(150));
+        rfLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, phone ? 14 : 18);
+        rfLabel.setMinWidth(dp(phone ? 96 : 150));
         rfRow.addView(rfLabel);
         rfRow.addView(button("−", v -> nudgeRf(-13)));
         rfBar = new android.widget.SeekBar(this);
@@ -164,10 +178,10 @@ public final class MainActivity extends Activity {
         root.addView(rfRow);
 
         wf = new WaterfallView(this);
-        root.addView(wf, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(170)));
+        root.addView(wf, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(phone ? 130 : 170)));
 
         dv = new DecodeView(this);
-        dv.textSp = prefs.getFloat("textSp", 30);
+        dv.textSp = prefs.getFloat("textSp", phone ? 22 : 30);
         root.addView(dv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
         setContentView(root);
@@ -190,13 +204,15 @@ public final class MainActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, phone ? 15 : 18);
         b.setBackgroundColor(0xFF2A3546);
         b.setOnClickListener(l);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
-        lp.leftMargin = dp(8);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(phone ? 44 : 48));
+        lp.leftMargin = dp(phone ? 5 : 8);
         b.setLayoutParams(lp);
-        b.setMinWidth(dp(64));
+        b.setMinWidth(dp(phone ? 44 : 64));
+        b.setMinimumWidth(dp(phone ? 44 : 64));
+        if (phone) b.setPadding(dp(8), 0, dp(8), 0);
         return b;
     }
 
