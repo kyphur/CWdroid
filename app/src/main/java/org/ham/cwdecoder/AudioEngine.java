@@ -38,6 +38,10 @@ final class AudioEngine implements Runnable {
     final int hiBin = (int) Math.ceil((double) HI_HZ * N / FS);
 
     private final AudioManager am;
+    // raw audio recording for testing (adb: am start ... --ei dump <seconds>)
+    private volatile float[] dumpBuf;
+    private int dumpPos;
+    volatile java.io.File dumpFile;
     private volatile boolean running;
     private Thread thread;
     private AudioRecord rec;
@@ -168,6 +172,16 @@ final class AudioEngine implements Runnable {
                     if (a > pk) pk = a;
                 }
                 levelDb = (float) (20 * Math.log10(pk + 1e-9));
+                float[] db2 = dumpBuf;
+                if (db2 != null) {
+                    int n = Math.min(HOP, db2.length - dumpPos);
+                    System.arraycopy(blk, 0, db2, dumpPos, n);
+                    dumpPos += n;
+                    if (dumpPos >= db2.length) {
+                        dumpBuf = null;
+                        writeDump(db2);
+                    }
+                }
                 System.arraycopy(ring, HOP, ring, 0, N - HOP);
                 System.arraycopy(blk, 0, ring, N - HOP, HOP);
                 spectrum();
@@ -179,6 +193,25 @@ final class AudioEngine implements Runnable {
             }
             rec.release();
             rec = null;
+        }
+    }
+
+    void startDump(int seconds, java.io.File f) {
+        dumpFile = f;
+        dumpPos = 0;
+        dumpBuf = new float[seconds * FS];
+        Log.i(TAG, "Recording " + seconds + " s of audio to " + f);
+    }
+
+    private void writeDump(float[] a) {
+        try (java.io.DataOutputStream o = new java.io.DataOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(dumpFile)))) {
+            java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(a.length * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            for (float x : a) bb.putShort((short) Math.max(-32768, Math.min(32767, Math.round(x * 32767))));
+            o.write(bb.array());
+            Log.i(TAG, "Audio recording saved: " + dumpFile);
+        } catch (Exception e) {
+            Log.w(TAG, "Audio recording failed", e);
         }
     }
 

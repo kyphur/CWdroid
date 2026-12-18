@@ -155,6 +155,23 @@ public final class MainActivity extends Activity {
         wf.setEngine(eng);
         dv.setEngine(eng);
         eng.start();
+        checkDump();
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        checkDump();
+    }
+
+    /** Test hook: --ei dump <seconds> records raw audio (16-bit mono 48 kHz) for analysis. */
+    private void checkDump() {
+        int sec = getIntent().getIntExtra("dump", 0);
+        if (sec > 0 && eng != null) {
+            getIntent().removeExtra("dump");
+            eng.startDump(Math.min(sec, 60), new java.io.File(getExternalFilesDir(null), "audio.raw"));
+        }
     }
 
     private void stopAudio() {
