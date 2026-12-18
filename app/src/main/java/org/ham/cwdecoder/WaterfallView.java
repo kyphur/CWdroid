@@ -17,6 +17,7 @@ final class WaterfallView extends View {
     private static final int ROWS = 160;
 
     private AudioEngine eng;
+    CatPort cat;
     private Bitmap bmp;
     private int[] px;
     private int w;
@@ -95,6 +96,15 @@ final class WaterfallView extends View {
             p.setColor(0xFFDDE6F0);
             String s = hz + " Hz";
             c.drawText(s, x - p.measureText(s) / 2, scaleH - 8 * dp, p);
+        }
+        // where the dial frequency sits (CW pitch): red line
+        CatPort k = cat;
+        int dh = k != null ? k.dialAudioHz() : -1;
+        if (dh > 0) {
+            float x = xOf(dh);
+            p.setColor(0xCCFF4040);
+            p.setStrokeWidth(2 * dp);
+            c.drawLine(x, scaleH, x, H, p);
         }
         // markers for the signals being decoded
         AudioEngine e = eng;

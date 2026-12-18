@@ -56,6 +56,8 @@ final class AudioEngine implements Runnable {
     /** Per-pitch noise level (dB): follows the quiet gaps, so filter shapes and hiss cancel out. */
     private final float[] noise = new float[N / 2];
     private boolean noiseInit;
+    /** Like noise[], but rises far more slowly, so stations stay visible on the waterfall. */
+    private final float[] dispNoise = new float[N / 2];
 
     AudioEngine(AudioManager am) {
         this.am = am;
@@ -244,6 +246,9 @@ final class AudioEngine implements Runnable {
         java.util.Arrays.fill(db, -200f);
         for (int k = 0; k < N / 2; k++) {
             float d = (float) (10 * Math.log10(avg[k] + 1e-20));
+            if (!noiseInit) dispNoise[k] = d;
+            else if (d < dispNoise[k]) dispNoise[k] += (d - dispNoise[k]) * 0.05f;
+            else dispNoise[k] += Math.min(d - dispNoise[k], 6f) * 0.0003f;
             if (!noiseInit) noise[k] = d;
             else if (d < noise[k]) noise[k] += (d - noise[k]) * 0.1f;     // falls fast in key-up gaps
             else noise[k] += Math.min(d - noise[k], 6f) * 0.004f;          // rises slowly
@@ -254,7 +259,10 @@ final class AudioEngine implements Runnable {
         // 0 Hz is bin N/2; the searched centre is CENTRE_HZ above it. Floor is 0 dB after whitening.
         skim.frame(db, 0, 0, CENTRE_HZ);
         synchronized (row) {
-            for (int k = 0; k < nb; k++) row[k] = db[N / 2 + loBin + k];
+            for (int k = 0; k < nb; k++) {
+                int b = loBin + k;
+                row[k] = (db[N / 2 + b] + noise[b]) - dispNoise[b];
+            }
         }
         frames++;
     }

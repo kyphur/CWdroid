@@ -26,7 +26,23 @@ public final class MainActivity extends Activity {
 
     private AudioManager am;
     private AudioEngine eng;
-    private TextView status;
+    private TextView status, radio;
+    private CatPort cat;
+    private android.hardware.usb.UsbManager um;
+    private static final String ACTION_USB_PERM = "org.ham.cwdecoder.USB_PERMISSION";
+    private boolean permAsked;
+    private final android.content.BroadcastReceiver usbRx = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context c, android.content.Intent i) {
+            String a = i.getAction();
+            if (ACTION_USB_PERM.equals(a) || android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(a)) {
+                if (resumed) startCat();
+            } else if (android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED.equals(a)) {
+                stopCat();
+                permAsked = false;
+            }
+        }
+    };
     private WaterfallView wf;
     private DecodeView dv;
     private SharedPreferences prefs;
@@ -41,6 +57,11 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setNavigationBarColor(Color.BLACK);
         am = getSystemService(AudioManager.class);
+        um = getSystemService(android.hardware.usb.UsbManager.class);
+        android.content.IntentFilter f = new android.content.IntentFilter(ACTION_USB_PERM);
+        f.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        f.addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED);
+        registerReceiver(usbRx, f, RECEIVER_EXPORTED);
         prefs = getSharedPreferences("cw", MODE_PRIVATE);
 
         LinearLayout root = new LinearLayout(this);
@@ -62,6 +83,13 @@ public final class MainActivity extends Activity {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         title.setPadding(dp(6), 0, dp(18), 0);
         bar.addView(title);
+
+        radio = new TextView(this);
+        radio.setTextColor(0xFF5FE0FF);
+        radio.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        radio.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        radio.setPadding(0, 0, dp(18), 0);
+        bar.addView(radio);
 
         status = new TextView(this);
         status.setTextColor(0xFFDDE6F0);
@@ -133,7 +161,39 @@ public final class MainActivity extends Activity {
         } else {
             startAudio();
         }
+        startCat();
         h.post(tick);
+    }
+
+    private void startCat() {
+        if (cat != null) return;
+        android.hardware.usb.UsbDevice d = CatPort.find(um);
+        if (d == null) {
+            radio.setText("");
+            return;
+        }
+        if (!um.hasPermission(d)) {
+            if (!permAsked) {
+                permAsked = true;
+                android.content.Intent i = new android.content.Intent(ACTION_USB_PERM).setPackage(getPackageName());
+                um.requestPermission(d, android.app.PendingIntent.getBroadcast(this, 0, i,
+                        android.app.PendingIntent.FLAG_MUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT));
+            }
+            return;
+        }
+        cat = new CatPort(um, d);
+        wf.cat = cat;
+        dv.cat = cat;
+        cat.start();
+    }
+
+    private void stopCat() {
+        if (cat != null) {
+            cat.stop();
+            cat = null;
+            wf.cat = null;
+            dv.cat = null;
+        }
     }
 
     @Override
@@ -146,6 +206,7 @@ public final class MainActivity extends Activity {
         resumed = false;
         h.removeCallbacks(tick);
         stopAudio();
+        stopCat();
         super.onPause();
     }
 
@@ -198,12 +259,21 @@ public final class MainActivity extends Activity {
                 if (e.error != null) st = e.error;
                 else if (e.inputName.isEmpty()) st = "Opening audio…";
                 else {
-                    st = "Input: " + e.inputName + "   Level " + Math.round(e.levelDb) + " dB";
+                    st = (e.usbInput ? "USB audio" : "Tablet mic") + "  " + Math.round(e.levelDb) + " dB";
                     if (!e.usbInput) st += "\nNo USB audio found – plug in the radio's USB cable.";
-                    else if (e.levelDb < -60) st += "  (very low – raise the radio's USB audio out level)";
-                    else if (e.levelDb > -1) st += "  (clipping – lower the radio's USB audio out level)";
+                    else if (e.levelDb < -60) st += "\nVery low";
+                    else if (e.levelDb > -1) st += "\nToo loud – turn RF gain down";
                 }
                 status.setText(st);
+                CatPort k = cat;
+                if (k == null) radio.setText("");
+                else if (k.status != null) {
+                    radio.setText("");
+                    status.setText(k.status + "\n" + st);
+                } else {
+                    String mn = CatPort.modeName(k.mode);
+                    radio.setText(CatPort.fmtDial(k.dialHz) + "  " + mn);
+                }
                 long now = System.currentTimeMillis();
                 if (now - lastLog > 3000) {
                     lastLog = now;
@@ -216,12 +286,16 @@ public final class MainActivity extends Activity {
 
     private void logState(AudioEngine e) {
         StringBuilder sb = new StringBuilder();
+        CatPort k = cat;
+        if (k != null) sb.append("cat=").append(k.status != null ? k.status : k.dialHz + " " + CatPort.modeName(k.mode) + " pitch " + k.pitchHz).append(' ');
         sb.append("in=").append(e.inputName).append(" lvl=").append(Math.round(e.levelDb)).append("dB");
         for (CwSkimmer.Channel c : e.skim.ch) {
             if (!c.active) continue;
             String t = c.dec.text;
             if (t.length() > 60) t = t.substring(t.length() - 60);
-            sb.append("\n  ").append(c.absHz).append("Hz ").append(c.dec.wpm).append("wpm ")
+            sb.append("\n  ").append(c.absHz).append("Hz ");
+            if (k != null && k.rfOf(c.absHz) > 0) sb.append(k.rfOf(c.absHz)).append(' ');
+            sb.append(c.dec.wpm).append("wpm ")
                     .append(c.showable() ? "SHOW " : "hide ").append('[').append(t).append(']');
         }
         Log.i(TAG, sb.toString());

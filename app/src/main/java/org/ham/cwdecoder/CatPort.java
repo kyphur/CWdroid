@@ -1,0 +1,246 @@
+package org.ham.cwdecoder;
+
+import android.hardware.usb.UsbConstants;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbEndpoint;
+import android.hardware.usb.UsbInterface;
+import android.hardware.usb.UsbManager;
+import android.util.Log;
+
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Read-only Yaesu CAT over the radio's Silicon Labs CP2105 USB serial chip.
+ *
+ * Only ever sends the query commands ID; FA; MD0; KP; (no set commands,
+ * nothing that can tune or transmit). Finds the CAT port and baud rate by
+ * trying each until the radio answers ID;.
+ */
+final class CatPort implements Runnable {
+    static final int VID = 0x10C4, PID = 0xEA70;
+    private static final String TAG = AudioEngine.TAG;
+    private static final int[] BAUDS = {38400, 9600, 19200, 4800, 115200};
+
+    // read by the UI
+    volatile long dialHz;          // 0 = unknown
+    volatile char mode;            // Yaesu MD code ('3' = CW-U, '7' = CW-L ...), 0 = unknown
+    volatile int pitchHz = 700;    // CW pitch from KP
+    volatile String status = "Radio: looking for CAT…";
+    volatile boolean ok;
+
+    private final UsbManager um;
+    private final UsbDevice dev;
+    private volatile boolean running;
+    private Thread thread;
+    private UsbDeviceConnection conn;
+    private UsbInterface intf;
+    private UsbEndpoint in, out;
+    private final byte[] rbuf = new byte[512];
+    private final StringBuilder acc = new StringBuilder();
+
+    CatPort(UsbManager um, UsbDevice dev) {
+        this.um = um;
+        this.dev = dev;
+    }
+
+    static UsbDevice find(UsbManager um) {
+        for (UsbDevice d : um.getDeviceList().values()) {
+            if (d.getVendorId() == VID && d.getProductId() == PID) return d;
+        }
+        return null;
+    }
+
+    void start() {
+        running = true;
+        thread = new Thread(this, "cat");
+        thread.start();
+    }
+
+    void stop() {
+        running = false;
+        if (thread != null) {
+            try {
+                thread.join(1500);
+            } catch (InterruptedException ignored) {
+            }
+            thread = null;
+        }
+        close();
+    }
+
+    // ------------------------------------------------------------------ CP210x
+
+    private int ctl(int req, int value, byte[] data) {
+        return conn.controlTransfer(0x41, req, value, intf.getId(), data, data == null ? 0 : data.length, 500);
+    }
+
+    private boolean openPort(int ifaceIdx, int baud) {
+        close();
+        conn = um.openDevice(dev);
+        if (conn == null) return false;
+        intf = dev.getInterface(ifaceIdx);
+        if (!conn.claimInterface(intf, true)) return false;
+        in = out = null;
+        for (int i = 0; i < intf.getEndpointCount(); i++) {
+            UsbEndpoint e = intf.getEndpoint(i);
+            if (e.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+            if (e.getDirection() == UsbConstants.USB_DIR_IN) in = e;
+            else out = e;
+        }
+        if (in == null || out == null) return false;
+        ctl(0x00, 0x0001, null);                         // IFC_ENABLE
+        byte[] b = {(byte) baud, (byte) (baud >> 8), (byte) (baud >> 16), (byte) (baud >> 24)};
+        ctl(0x1E, 0, b);                                 // SET_BAUDRATE
+        ctl(0x03, 0x0800, null);                         // 8 data bits, no parity, 1 stop
+        ctl(0x07, 0x0300 | 0x0002, null);                // RTS on (CAT RTS handshake), DTR off
+        ctl(0x12, 0x000F, null);                         // purge buffers
+        return true;
+    }
+
+    private void close() {
+        if (conn != null) {
+            try {
+                if (intf != null) conn.releaseInterface(intf);
+            } catch (Exception ignored) {
+            }
+            conn.close();
+            conn = null;
+        }
+    }
+
+    private void send(String s) {
+        byte[] b = s.getBytes(StandardCharsets.US_ASCII);
+        conn.bulkTransfer(out, b, b.length, 300);
+    }
+
+    /** Reads until a reply starting with {@code prefix} and ending in ';' arrives, or the timeout. */
+    private String reply(String prefix, int ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            int semi;
+            while ((semi = acc.indexOf(";")) >= 0) {
+                String r = acc.substring(0, semi);
+                acc.delete(0, semi + 1);
+                if (r.startsWith(prefix)) return r;
+            }
+            int n = conn.bulkTransfer(in, rbuf, rbuf.length, 100);
+            if (n > 0) acc.append(new String(rbuf, 0, n, StandardCharsets.US_ASCII));
+        }
+        return null;
+    }
+
+    private String query(String cmd, String prefix) {
+        send(cmd);
+        return reply(prefix, 400);
+    }
+
+    // ------------------------------------------------------------------ main loop
+
+    @Override
+    public void run() {
+        int ifaces = dev.getInterfaceCount();
+        boolean found = false;
+        for (int bi = 0; bi < BAUDS.length && running && !found; bi++) {
+            for (int ii = 0; ii < ifaces && running && !found; ii++) {
+                status = "Radio: trying CAT port " + ii + " at " + BAUDS[bi] + " baud…";
+                if (!openPort(ii, BAUDS[bi])) continue;
+                acc.setLength(0);
+                String id = query("ID;", "ID");
+                if (id == null) id = query("ID;", "ID");
+                if (id != null) {
+                    Log.i(TAG, "CAT found: interface " + ii + ", " + BAUDS[bi] + " baud, " + id);
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            status = "Radio: no CAT answer (check the radio's CAT RATE)";
+            ok = false;
+            close();
+            return;
+        }
+        ok = true;
+        int fails = 0;
+        while (running) {
+            String fa = query("FA;", "FA");
+            String md = query("MD0;", "MD");
+            String kp = query("KP;", "KP");
+            if (fa == null) {
+                if (++fails > 5) status = "Radio: CAT not answering";
+            } else {
+                fails = 0;
+                try {
+                    dialHz = Long.parseLong(fa.substring(2).trim());
+                } catch (NumberFormatException ignored) {
+                }
+                if (md != null && md.length() >= 4) mode = md.charAt(3);
+                if (kp != null && kp.length() >= 4) {
+                    try {
+                        pitchHz = 300 + 10 * Integer.parseInt(kp.substring(2).trim());
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+                status = null;
+            }
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    static String modeName(char m) {
+        switch (m) {
+            case '1': return "LSB";
+            case '2': return "USB";
+            case '3': return "CW-U";
+            case '4': return "FM";
+            case '5': return "AM";
+            case '6': return "RTTY-L";
+            case '7': return "CW-L";
+            case '8': return "DATA-L";
+            case '9': return "RTTY-U";
+            case 'A': return "DATA-FM";
+            case 'B': return "FM-N";
+            case 'C': return "DATA-U";
+            case 'D': return "AM-N";
+            case 'E': return "PSK";
+            case 'F': return "DATA-FM-N";
+            default: return "";
+        }
+    }
+
+    /**
+     * Radio frequency of a signal heard at {@code audioHz}, or 0 if unknown.
+     * In CW the dial shows the frequency of a signal heard at the pitch.
+     */
+    long rfOf(double audioHz) {
+        long d = dialHz;
+        if (d == 0 || !ok) return 0;
+        switch (mode) {
+            case '3': return Math.round(d + audioHz - pitchHz);   // CW-U
+            case '7': return Math.round(d - audioHz + pitchHz);   // CW-L
+            case '2': case '9': case 'C': case 'E': return Math.round(d + audioHz);   // upper sideband
+            case '1': case '6': case '8': return Math.round(d - audioHz);             // lower sideband
+            default: return 0;
+        }
+    }
+
+    /** Audio pitch where the dial frequency sits (for the waterfall marker), or -1. */
+    int dialAudioHz() {
+        if (!ok || dialHz == 0) return -1;
+        return (mode == '3' || mode == '7') ? pitchHz : -1;
+    }
+
+    static String fmtKhz(long hz) {
+        return String.format(java.util.Locale.US, "%.2f", hz / 1000.0);
+    }
+
+    static String fmtDial(long hz) {
+        long mhz = hz / 1_000_000, khz = (hz / 1000) % 1000, h = hz % 1000;
+        return String.format(java.util.Locale.US, "%d.%03d.%02d", mhz, khz, h / 10);
+    }
+}

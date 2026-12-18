@@ -13,6 +13,7 @@ import java.util.List;
 /** One line per signal: pitch, speed, likely callsign, then the decoded text. */
 final class DecodeView extends View {
     private AudioEngine eng;
+    CatPort cat;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
     float textSp = 30;
@@ -55,7 +56,7 @@ final class DecodeView extends View {
         float ts = textSp * dp;
         float lineH = ts * 1.9f;
         float y = pad;
-        float labelW = 130 * dp;
+        float labelW = 175 * dp;
         for (int idx : show) {
             if (y + lineH > H) break;
             CwSkimmer.Channel k = ch[idx];
@@ -67,11 +68,16 @@ final class DecodeView extends View {
             p.setTypeface(Typeface.DEFAULT_BOLD);
             p.setTextSize(18 * dp);
             p.setColor(col);
-            c.drawText(k.absHz + " Hz", pad + 14 * dp, y + 22 * dp, p);
+            CatPort cp = cat;
+            long rf = cp != null ? cp.rfOf(k.absHz) : 0;
+            c.drawText(rf > 0 ? CatPort.fmtKhz(rf) : k.absHz + " Hz", pad + 14 * dp, y + 22 * dp, p);
             p.setTypeface(Typeface.DEFAULT);
             p.setColor(0xFFDDE6F0);
             int wpm = k.dec.wpm;
-            c.drawText(wpm > 0 ? wpm + " wpm" : "– wpm", pad + 14 * dp, y + 46 * dp, p);
+            String sub = wpm > 0 ? wpm + " wpm" : "– wpm";
+            if (rf > 0) sub += "  " + k.absHz + " Hz";
+            p.setTextSize(15 * dp);
+            c.drawText(sub, pad + 14 * dp, y + 46 * dp, p);
             // call guess
             String text = k.dec.text;
             String call = CallGuess.guess(text);
