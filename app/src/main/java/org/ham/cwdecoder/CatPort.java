@@ -372,7 +372,7 @@ final class CatPort implements Runnable {
             int w = wantRf;
             if (w >= 0) {
                 wantRf = -1;
-                civSend(0x14, 0x02, ((w / 100) << 4) | 0, (((w / 10) % 10) << 4) | (w % 10));
+                civSend(0x14, 0x02, w / 100, (((w / 10) % 10) << 4) | (w % 10));   // BCD 0hh tt: 255 -> 02 55
                 civReply(0xFB, -1, 200);   // OK
                 rfGain = w;
             }
