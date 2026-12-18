@@ -30,6 +30,8 @@ public final class MainActivity extends Activity {
     private android.widget.SeekBar rfBar;
     private LinearLayout rfRow;
     private boolean rfDragging;
+    private AutoGain auto;
+    private Button autoBtn;
     private CatPort cat;
     private android.hardware.usb.UsbManager um;
     private static final String ACTION_USB_PERM = "org.ham.cwdecoder.USB_PERMISSION";
@@ -133,6 +135,7 @@ public final class MainActivity extends Activity {
             @Override
             public void onStartTrackingTouch(android.widget.SeekBar sb) {
                 rfDragging = true;
+                stopAuto();
             }
 
             @Override
@@ -144,6 +147,8 @@ public final class MainActivity extends Activity {
         sl.leftMargin = dp(8);
         rfRow.addView(rfBar, sl);
         rfRow.addView(button("+", v -> nudgeRf(13)));
+        autoBtn = button("Auto", v -> toggleAuto());
+        rfRow.addView(autoBtn);
         rfRow.setVisibility(View.GONE);
         root.addView(rfRow);
 
@@ -184,7 +189,36 @@ public final class MainActivity extends Activity {
         return b;
     }
 
+    private void toggleAuto() {
+        if (auto != null) {
+            stopAuto();
+            return;
+        }
+        if (cat == null || eng == null || cat.rfGain < 0) return;
+        double hz = AutoGain.pickTarget(eng, cat);
+        if (hz <= 0) {
+            showAutoMsg("Auto gain: no signal to work on yet.");
+            return;
+        }
+        auto = new AutoGain(eng, cat, hz);
+        autoBtn.setText("Stop");
+    }
+
+    private void stopAuto() {
+        if (auto != null) {
+            auto.cancel();
+            auto = null;
+            autoBtn.setText("Auto");
+        }
+    }
+
+    private void showAutoMsg(String m) {
+        android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_LONG).show();
+        if (cat != null && cat.rfGain >= 0) rfLabel.setText("RF gain " + Math.round(cat.rfGain * 100 / 255.0) + "%");
+    }
+
     private void nudgeRf(int d) {
+        stopAuto();
         if (cat == null || cat.rfGain < 0) return;
         int v = Math.max(0, Math.min(255, cat.rfGain + d));
         cat.setRfGain(v);
@@ -255,6 +289,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         resumed = false;
         h.removeCallbacks(tick);
+        stopAuto();
         stopAudio();
         stopCat();
         super.onPause();
@@ -316,10 +351,19 @@ public final class MainActivity extends Activity {
                 }
                 status.setText(st);
                 CatPort k = cat;
+                if (auto != null) {
+                    auto.tick();
+                    if (auto.done) {
+                        showAutoMsg(auto.status);
+                        auto = null;
+                        autoBtn.setText("Auto");
+                    }
+                }
                 boolean rfOk = k != null && k.status == null && k.rfGain >= 0;
                 rfRow.setVisibility(rfOk ? View.VISIBLE : View.GONE);
-                if (rfOk && !rfDragging && System.currentTimeMillis() - k.rfSetAt > 1000
+                if (rfOk && (auto != null || (!rfDragging && System.currentTimeMillis() - k.rfSetAt > 1000))
                         && rfBar.getProgress() != k.rfGain) rfBar.setProgress(k.rfGain);
+                if (rfOk && auto != null) rfLabel.setText(auto.status.replace("Auto gain: testing ", "Testing "));
                 if (k == null) radio.setText("");
                 else if (k.status != null) {
                     radio.setText("");

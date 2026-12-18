@@ -38,6 +38,62 @@ final class AudioEngine implements Runnable {
     final int hiBin = (int) Math.ceil((double) HI_HZ * N / FS);
 
     private final AudioManager am;
+
+    // ---- probe: envelope of one pitch at 1 kHz, for auto gain
+    private volatile double probeHz = -1;
+    private double prc = 1, prs = 0, pwc = 1, pws = 0, pl1r, pl1i, pl2r, pl2i;
+    private int pDec;
+    private final float[] probeBuf = new float[8000];
+    private int probeN;
+    private float probePeak;
+    private static final double PLP = 1 - Math.exp(-2 * Math.PI * 80.0 / FS);
+
+    /** Starts measuring the envelope of the signal at {@code hz} (audio), or stops with -1. */
+    void setProbe(double hz) {
+        double w = -2 * Math.PI * hz / FS;
+        synchronized (probeBuf) {
+            pwc = Math.cos(w);
+            pws = Math.sin(w);
+            probeN = 0;
+            probePeak = 0;
+        }
+        probeHz = hz;
+    }
+
+    void resetProbe() {
+        synchronized (probeBuf) {
+            probeN = 0;
+            probePeak = 0;
+        }
+    }
+
+    /** Envelope samples (dB, 1 kHz) since the last reset, and the audio peak (linear) in [0] of peakOut. */
+    float[] probeData(float[] peakOut) {
+        synchronized (probeBuf) {
+            peakOut[0] = probePeak;
+            return java.util.Arrays.copyOf(probeBuf, probeN);
+        }
+    }
+
+    private void probeSample(float x) {
+        double r = x * prc, m = x * prs;
+        double nc = prc * pwc - prs * pws;
+        prs = prc * pws + prs * pwc;
+        prc = nc;
+        pl1r += (r - pl1r) * PLP;
+        pl1i += (m - pl1i) * PLP;
+        pl2r += (pl1r - pl2r) * PLP;
+        pl2i += (pl1i - pl2i) * PLP;
+        if (++pDec < 48) return;
+        pDec = 0;
+        double mag = Math.hypot(prc, prs);
+        prc /= mag;
+        prs /= mag;
+        float e = (float) (20 * Math.log10(Math.hypot(pl2r, pl2i) + 1e-9));
+        synchronized (probeBuf) {
+            if (probeN < probeBuf.length) probeBuf[probeN++] = e;
+        }
+    }
     // raw audio recording for testing (adb: am start ... --ei dump <seconds>)
     private volatile float[] dumpBuf;
     private int dumpPos;
@@ -167,13 +223,18 @@ final class AudioEngine implements Runnable {
                 }
                 if (!running) break;
                 float pk = 0;
+                boolean probing = probeHz > 0;
                 for (int i = 0; i < HOP; i++) {
                     float x = blk[i];
                     skim.sample(x, 0);
+                    if (probing) probeSample(x);
                     float a = Math.abs(x);
                     if (a > pk) pk = a;
                 }
                 levelDb = (float) (20 * Math.log10(pk + 1e-9));
+                if (probing) synchronized (probeBuf) {
+                    if (pk > probePeak) probePeak = pk;
+                }
                 float[] db2 = dumpBuf;
                 if (db2 != null) {
                     int n = Math.min(HOP, db2.length - dumpPos);
