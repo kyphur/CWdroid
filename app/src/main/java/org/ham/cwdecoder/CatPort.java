@@ -310,6 +310,15 @@ final class CatPort implements Runnable {
         return civReply(cmd, sub, 300);
     }
 
+    private String lastPitchHex = "", lastRfHex = "";
+
+    private static String hex(byte[] d) {
+        if (d == null) return "none";
+        StringBuilder b = new StringBuilder();
+        for (byte x : d) b.append(String.format("%02X ", x & 0xFF));
+        return b.toString().trim();
+    }
+
     private static int bcd(int b) {
         return ((b >> 4) & 0xF) * 10 + (b & 0xF);
     }
@@ -353,9 +362,11 @@ final class CatPort implements Runnable {
         }
         radioName = "X6100";
         ok = true;
+        // X6100 sends its RF gain as percent x 2.55 (100% = 0255). Its knob can go far
+        // past 100 (805 was seen = 2052): treat anything above 255 as full gain.
         int rg = civLevel(civQuery(0x14, 0x02));
         hasRfGain = rg >= 0;
-        if (hasRfGain) rfGain = rg;
+        if (hasRfGain) rfGain = Math.min(255, rg);
         int fails = 0;
         while (running) {
             int w = wantRf;
@@ -379,11 +390,23 @@ final class CatPort implements Runnable {
                 dialHz = hz;
                 byte[] m = civQuery(0x04, -1);
                 if (m != null && m.length >= 1) mode = (char) m[0];
-                int pt = civLevel(civQuery(0x14, 0x09));
+                byte[] rp = civQuery(0x14, 0x09);
+                String hx = hex(rp);
+                if (!hx.equals(lastPitchHex)) {
+                    lastPitchHex = hx;
+                    Log.i(TAG, "CI-V raw pitch 14 09: " + hx);
+                }
+                int pt = civLevel(rp);
                 if (pt >= 0) pitchHz = 300 + Math.round(pt * 600 / 255f / 5) * 5;
                 if (hasRfGain && wantRf < 0 && System.currentTimeMillis() - rfSetAt > 1000) {
-                    int v = civLevel(civQuery(0x14, 0x02));
-                    if (v >= 0) rfGain = v;
+                    byte[] rr = civQuery(0x14, 0x02);
+                    String hr = hex(rr);
+                    if (!hr.equals(lastRfHex)) {
+                        lastRfHex = hr;
+                        Log.i(TAG, "CI-V raw RF gain 14 02: " + hr);
+                    }
+                    int v = civLevel(rr);
+                    if (v >= 0) rfGain = Math.min(255, v);
                 }
                 status = null;
             }
