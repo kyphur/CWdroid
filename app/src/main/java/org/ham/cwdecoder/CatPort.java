@@ -67,7 +67,7 @@ final class CatPort implements Runnable {
         this.um = um;
         this.dev = dev;
         kind = (dev.getVendorId() == VID && dev.getProductId() == PID) ? Kind.YAESU : Kind.KENWOOD;
-        if (kind == Kind.KENWOOD) pitchHz = 600;   // QMX default sidetone; it has no pitch query
+        if (kind == Kind.KENWOOD) pitchHz = 700;   // owner's QMX sidetone; the QMX has no pitch query
     }
 
     /** A radio we know how to talk to: Yaesu CP2105, or a QMX (USB CDC serial). */
