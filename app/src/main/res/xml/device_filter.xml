@@ -2,4 +2,6 @@
 <resources>
     <!-- Yaesu FTDX10 / FTDX101 / FT-710 CAT: Silicon Labs CP2105 -->
     <usb-device vendor-id="4292" product-id="60016" />
+    <!-- QRP Labs QMX / QMX+ -->
+    <usb-device vendor-id="1155" product-id="41804" />
 </resources>

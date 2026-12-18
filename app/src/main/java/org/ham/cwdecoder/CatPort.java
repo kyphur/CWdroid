@@ -19,7 +19,18 @@ import java.nio.charset.StandardCharsets;
  * trying each until the radio answers ID;.
  */
 final class CatPort implements Runnable {
-    static final int VID = 0x10C4, PID = 0xEA70;
+    static final int VID = 0x10C4, PID = 0xEA70;          // Yaesu: Silicon Labs CP2105
+    static final int QMX_VID = 0x0483, QMX_PID = 0xA34C;  // QRP Labs QMX / QMX+
+
+    /** Which CAT dialect this radio speaks. */
+    enum Kind { YAESU, KENWOOD }
+
+    final Kind kind;
+    /** Radio name for the top bar. */
+    volatile String radioName = "";
+    /** True if the radio has an RF gain we can set (Yaesu). */
+    volatile boolean hasRfGain;
+    private UsbInterface cdcCtrl;
     private static final String TAG = AudioEngine.TAG;
     private static final int[] BAUDS = {38400, 9600, 19200, 4800, 115200};
 
@@ -55,11 +66,15 @@ final class CatPort implements Runnable {
     CatPort(UsbManager um, UsbDevice dev) {
         this.um = um;
         this.dev = dev;
+        kind = (dev.getVendorId() == VID && dev.getProductId() == PID) ? Kind.YAESU : Kind.KENWOOD;
+        if (kind == Kind.KENWOOD) pitchHz = 600;   // QMX default sidetone; it has no pitch query
     }
 
+    /** A radio we know how to talk to: Yaesu CP2105, or a QMX (USB CDC serial). */
     static UsbDevice find(UsbManager um) {
         for (UsbDevice d : um.getDeviceList().values()) {
             if (d.getVendorId() == VID && d.getProductId() == PID) return d;
+            if (d.getVendorId() == QMX_VID && d.getProductId() == QMX_PID) return d;
         }
         return null;
     }
@@ -111,8 +126,50 @@ final class CatPort implements Runnable {
         return true;
     }
 
+    /** QMX: USB CDC-ACM serial port (115200 8N1, DTR+RTS on, as PanQMX does). */
+    private boolean openCdc() {
+        close();
+        UsbInterface data = null, ctrl = null;
+        for (int i = 0; i < dev.getInterfaceCount(); i++) {
+            UsbInterface f = dev.getInterface(i);
+            if (f.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA && f.getAlternateSetting() == 0) {
+                data = f;
+                break;
+            }
+        }
+        if (data == null) return false;
+        for (int i = 0; i < dev.getInterfaceCount(); i++) {
+            UsbInterface f = dev.getInterface(i);
+            if (f.getId() == data.getId() - 1 && f.getInterfaceClass() == UsbConstants.USB_CLASS_COMM) ctrl = f;
+        }
+        in = out = null;
+        for (int i = 0; i < data.getEndpointCount(); i++) {
+            UsbEndpoint e = data.getEndpoint(i);
+            if (e.getType() != UsbConstants.USB_ENDPOINT_XFER_BULK) continue;
+            if (e.getDirection() == UsbConstants.USB_DIR_IN) in = e;
+            else out = e;
+        }
+        if (in == null || out == null) return false;
+        conn = um.openDevice(dev);
+        if (conn == null) return false;
+        if ((ctrl != null && !conn.claimInterface(ctrl, true)) || !conn.claimInterface(data, true)) return false;
+        intf = data;
+        cdcCtrl = ctrl;
+        if (ctrl != null) {
+            byte[] lc = {0x00, (byte) 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 8N1
+            conn.controlTransfer(0x21, 0x20, 0, ctrl.getId(), lc, 7, 500);
+            conn.controlTransfer(0x21, 0x22, 0x03, ctrl.getId(), null, 0, 500);
+        }
+        return true;
+    }
+
     private void close() {
         if (conn != null) {
+            try {
+                if (cdcCtrl != null) conn.releaseInterface(cdcCtrl);
+            } catch (Exception ignored) {
+            }
+            cdcCtrl = null;
             try {
                 if (intf != null) conn.releaseInterface(intf);
             } catch (Exception ignored) {
@@ -152,6 +209,76 @@ final class CatPort implements Runnable {
 
     @Override
     public void run() {
+        // keep trying: the radio may be off or still starting up
+        while (running) {
+            if (kind == Kind.KENWOOD) runQmx();
+            else runYaesu();
+            ok = false;
+            for (int i = 0; i < 40 && running; i++) {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * QMX: Kenwood-style CAT. Sends the queries FA; FB; FR; MD; Q9; and, only
+     * if IQ mode is on (CW decoding needs plain audio), Q90; once. Q9 is not
+     * saved by the QMX.
+     */
+    private void runQmx() {
+        status = "Radio: connecting to QMX…";
+        if (!openCdc()) {
+            status = "Radio: could not open the QMX serial port";
+            close();
+            return;
+        }
+        acc.setLength(0);
+        String fa = query("FA;", "FA");
+        if (fa == null) fa = query("FA;", "FA");
+        if (fa == null) {
+            status = "Radio: QMX not answering CAT";
+            close();
+            return;
+        }
+        radioName = "QMX";
+        Log.i(TAG, "CAT found: QMX (CDC), " + fa);
+        String q9 = query("Q9;", "Q9");
+        if (q9 != null && q9.startsWith("Q91")) {
+            send("Q90;");
+            Log.i(TAG, "QMX IQ mode was on: sent Q90; (plain audio for CW decoding)");
+        }
+        ok = true;
+        hasRfGain = false;
+        int fails = 0;
+        while (running) {
+            String fr = query("FR;", "FR");
+            boolean vfoB = fr != null && fr.startsWith("FR1");
+            String f = query(vfoB ? "FB;" : "FA;", vfoB ? "FB" : "FA");
+            String md = query("MD;", "MD");
+            if (f == null) {
+                if (++fails > 5) status = "Radio: CAT not answering";
+                if (fails > 20) break;
+            } else {
+                fails = 0;
+                try {
+                    dialHz = Long.parseLong(f.substring(2).trim());
+                } catch (NumberFormatException ignored) {
+                }
+                if (md != null && md.length() >= 3) mode = md.charAt(2);
+                status = null;
+            }
+            try {
+                for (int i = 0; i < 10 && running; i++) Thread.sleep(25);
+            } catch (InterruptedException ignored) {
+            }
+        }
+        close();
+    }
+
+    private void runYaesu() {
         int ifaces = dev.getInterfaceCount();
         boolean found = false;
         for (int bi = 0; bi < BAUDS.length && running && !found; bi++) {
@@ -168,12 +295,14 @@ final class CatPort implements Runnable {
             }
         }
         if (!found) {
-            status = "Radio: no CAT answer (check the radio's CAT RATE)";
+            status = "Radio: no CAT answer – is the radio on? (retrying)";
             ok = false;
             close();
             return;
         }
         ok = true;
+        hasRfGain = true;
+        radioName = "Yaesu";
         int fails = 0;
         while (running) {
             int w = wantRf;
@@ -194,6 +323,7 @@ final class CatPort implements Runnable {
             }
             if (fa == null) {
                 if (++fails > 5) status = "Radio: CAT not answering";
+                if (fails > 20) break;
             } else {
                 fails = 0;
                 try {
@@ -217,6 +347,36 @@ final class CatPort implements Runnable {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    String modeName() {
+        char m = mode;
+        if (kind == Kind.KENWOOD) {
+            switch (m) {
+                case '1': return "LSB";
+                case '2': return "USB";
+                case '3': return "CW";
+                case '4': return "FM";
+                case '5': return "AM";
+                case '6': return "DIGI";
+                case '7': return "CW-R";
+                case '9': return "FSK-R";
+                default: return "";
+            }
+        }
+        return modeName(m);
+    }
+
+    /** Mode as a Yaesu code, so one set of rules covers both kinds. */
+    private char yaesuMode() {
+        if (kind == Kind.YAESU) return mode;
+        switch (mode) {
+            case '3': return '3';   // CW (upper)
+            case '7': return '7';   // CW-R (lower)
+            case '2': case '6': return '2';   // USB, DIGI
+            case '1': return '1';
+            default: return 0;
+        }
+    }
 
     static String modeName(char m) {
         switch (m) {
@@ -246,7 +406,7 @@ final class CatPort implements Runnable {
     long rfOf(double audioHz) {
         long d = dialHz;
         if (d == 0 || !ok) return 0;
-        switch (mode) {
+        switch (yaesuMode()) {
             case '3': return Math.round(d + audioHz - pitchHz);   // CW-U
             case '7': return Math.round(d - audioHz + pitchHz);   // CW-L
             case '2': case '9': case 'C': case 'E': return Math.round(d + audioHz);   // upper sideband
@@ -258,7 +418,8 @@ final class CatPort implements Runnable {
     /** Audio pitch where the dial frequency sits (for the waterfall marker), or -1. */
     int dialAudioHz() {
         if (!ok || dialHz == 0) return -1;
-        return (mode == '3' || mode == '7') ? pitchHz : -1;
+        char m = yaesuMode();
+        return (m == '3' || m == '7') ? pitchHz : -1;
     }
 
     static String fmtKhz(long hz) {

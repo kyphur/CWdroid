@@ -389,7 +389,7 @@ public final class MainActivity extends Activity {
                         autoBtn.setText("Auto");
                     }
                 }
-                boolean rfOk = k != null && k.status == null && k.rfGain >= 0;
+                boolean rfOk = k != null && k.status == null && k.hasRfGain && k.rfGain >= 0;
                 rfRow.setVisibility(rfOk ? View.VISIBLE : View.GONE);
                 if (rfOk && (auto != null || (!rfDragging && System.currentTimeMillis() - k.rfSetAt > 1000))
                         && rfBar.getProgress() != k.rfGain) rfBar.setProgress(k.rfGain);
@@ -399,7 +399,7 @@ public final class MainActivity extends Activity {
                     radio.setText("");
                     status.setText(k.status + "\n" + st);
                 } else {
-                    String mn = CatPort.modeName(k.mode);
+                    String mn = k.modeName();
                     radio.setText(CatPort.fmtDial(k.dialHz) + "  " + mn);
                 }
                 long now = System.currentTimeMillis();
@@ -415,7 +415,7 @@ public final class MainActivity extends Activity {
     private void logState(AudioEngine e) {
         StringBuilder sb = new StringBuilder();
         CatPort k = cat;
-        if (k != null) sb.append("cat=").append(k.status != null ? k.status : k.dialHz + " " + CatPort.modeName(k.mode) + " pitch " + k.pitchHz + " rf " + k.rfGain).append(' ');
+        if (k != null) sb.append("cat=").append(k.status != null ? k.status : k.dialHz + " " + k.modeName() + " pitch " + k.pitchHz + " rf " + k.rfGain).append(' ');
         sb.append("in=").append(e.inputName).append(" lvl=").append(Math.round(e.levelDb)).append("dB");
         for (CwSkimmer.Channel c : e.skim.ch) {
             if (!c.active) continue;
