@@ -53,6 +53,10 @@ final class CwDecoder {
     private int gapCount, gapIdx;
     /** Learned silence that ends a character (ms), or 0 = use the textbook 2.5 dots. */
     private double learnedCharGap;
+    /** Recent gaps between characters (ms), to learn where words end (Farnsworth). */
+    private final double[] longGaps = new double[30];
+    private int longCount, longIdx;
+    private double learnedWordGap;
     private final double[] marks = new double[24];
     private int markCount, markIdx;
     private boolean speedOk;   // true once the dot/dash clusters have been seen
@@ -108,6 +112,8 @@ final class CwDecoder {
         dot = 60;
         gapCount = 0;
         learnedCharGap = 0;
+        longCount = 0;
+        learnedWordGap = 0;
         state = false;
         run = 0;
         pend = 0;
@@ -175,7 +181,7 @@ final class CwDecoder {
         }
         if (!state) {
             if (charPending && run > charGap()) flushChar();
-            if (!spaceDone && run > 6 * dot) {
+            if (!spaceDone && run > wordGap()) {
                 emit(' ');
                 spaceDone = true;
             }
@@ -191,6 +197,27 @@ final class CwDecoder {
     private double charGap() {
         double g = learnedCharGap > 0 ? learnedCharGap : 2.5 * dot;
         return Math.max(1.5 * dot, Math.min(2.5 * dot, g));
+    }
+
+    /**
+     * Silence that ends a word: 7 dots in textbook spacing, so 6 normally. With
+     * Farnsworth spacing (letters sent fast, long gaps between them; W1AW's slow
+     * practice uses 18-dot letter gaps and 43-dot word gaps) the letter gaps alone
+     * pass 6 dots. So the gaps between characters are learned: letters outnumber
+     * words, so the lower quarter of them is a letter gap. When that is clearly
+     * longer than textbook (over 5 dots), a word must be 1.7 times longer still.
+     * Normal senders keep the 6-dot rule.
+     */
+    private double wordGap() {
+        return Math.max(6 * dot, learnedWordGap);
+    }
+
+    private void learnWordGap() {
+        if (longCount < 5) return;
+        double[] g = Arrays.copyOf(longGaps, longCount);
+        Arrays.sort(g);
+        double letter = g[g.length / 4];
+        learnedWordGap = letter > 5 * dot ? 1.7 * letter : 0;
     }
 
     private void learnGaps() {
@@ -215,6 +242,12 @@ final class CwDecoder {
                 gapIdx = (gapIdx + 1) % gaps.length;
                 if (gapCount < gaps.length) gapCount++;
                 learnGaps();
+            }
+            if (len > charGap() && len < 100 * dot) {
+                longGaps[longIdx] = len;
+                longIdx = (longIdx + 1) % longGaps.length;
+                if (longCount < longGaps.length) longCount++;
+                learnWordGap();
             }
             return;
         }

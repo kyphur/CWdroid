@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
         bar.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("CW Decoder");
+        title.setText("CWdroid");
         title.setTextColor(0xFFFFD84A);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, phone ? 18 : 22);

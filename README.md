@@ -11,7 +11,7 @@ Built for portable operating (POTA, field days) with a small rig and a tablet or
 ## Features
 
 - **Decodes up to 8 CW signals at once**, anywhere from 200 to 2800 Hz in the audio, each on its own line with its frequency, speed (WPM) and a *possible* callsign picked out of the text (yellow).
-- **Learns each sender's spacing** between letters and words, so hand-sent and bug-sent CW with tight letter gaps still copies cleanly.
+- **Learns each sender's spacing** between letters and words, so hand-sent and bug-sent CW with tight letter gaps still copies cleanly, and Farnsworth-spaced code (fast letters with long gaps, as in W1AW's slow code practice) comes out as words instead of single letters.
 - **Waterfall** of the receiver audio, with a coloured marker on each signal being decoded and a red line at your CW pitch (where a zero-beat station sits).
 - **CAT control (read only, plus RF gain):** shows the radio's frequency and mode, follows your CW pitch setting, and turns each decoded signal's audio pitch into its real on-air frequency.
 - **RF gain from the app:** a slider with − and +, so you don't have to reach for the radio's knob.

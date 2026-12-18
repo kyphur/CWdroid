@@ -7,7 +7,7 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="CW Decoder"
+        android:label="CWdroid"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
