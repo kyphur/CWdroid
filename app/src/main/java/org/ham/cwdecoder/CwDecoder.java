@@ -48,6 +48,11 @@ final class CwDecoder {
 
     // speed
     private double dot = 60;   // ms (20 WPM)
+    /** Recent gaps (ms), to learn where this sender's characters end. */
+    private final double[] gaps = new double[40];
+    private int gapCount, gapIdx;
+    /** Learned silence that ends a character (ms), or 0 = use the textbook 2.5 dots. */
+    private double learnedCharGap;
     private final double[] marks = new double[24];
     private int markCount, markIdx;
     private boolean speedOk;   // true once the dot/dash clusters have been seen
@@ -101,6 +106,8 @@ final class CwDecoder {
         markCount = 0;
         speedOk = false;
         dot = 60;
+        gapCount = 0;
+        learnedCharGap = 0;
         state = false;
         run = 0;
         pend = 0;
@@ -167,7 +174,7 @@ final class CwDecoder {
             pend = 0;
         }
         if (!state) {
-            if (charPending && run > 2.5 * dot) flushChar();
+            if (charPending && run > charGap()) flushChar();
             if (!spaceDone && run > 6 * dot) {
                 emit(' ');
                 spaceDone = true;
@@ -175,8 +182,42 @@ final class CwDecoder {
         }
     }
 
+    /**
+     * Silence that ends a character. Textbook spacing is 1 dot inside a
+     * character and 3 between characters, but many senders use 2 or less
+     * between characters. When the recent gaps fall into two clearly separate
+     * groups, split between them; otherwise use 2.5 dots.
+     */
+    private double charGap() {
+        double g = learnedCharGap > 0 ? learnedCharGap : 2.5 * dot;
+        return Math.max(1.5 * dot, Math.min(2.5 * dot, g));
+    }
+
+    private void learnGaps() {
+        if (gapCount < 12) return;
+        double[] g = Arrays.copyOf(gaps, gapCount);
+        Arrays.sort(g);
+        double bestRatio = 0, split = 0;
+        for (int i = 3; i <= g.length - 3; i++) {   // at least 3 gaps on each side
+            double r = g[i] / Math.max(1, g[i - 1]);
+            if (r > bestRatio) {
+                bestRatio = r;
+                split = Math.sqrt(g[i] * g[i - 1]);
+            }
+        }
+        learnedCharGap = bestRatio >= 1.5 ? split : 0;
+    }
+
     private void endRun(boolean wasMark, int len) {
-        if (!wasMark) return;
+        if (!wasMark) {
+            if (len > 0.3 * dot && len < 6 * dot) {
+                gaps[gapIdx] = len;
+                gapIdx = (gapIdx + 1) % gaps.length;
+                if (gapCount < gaps.length) gapCount++;
+                learnGaps();
+            }
+            return;
+        }
         if (len > 12 * dot && len > 400) {   // a long carrier, not Morse
             symbol.setLength(0);
             charPending = false;
