@@ -255,7 +255,7 @@ final class AudioEngine implements Runnable {
         AudioDeviceInfo dev = findUsbInput(am);
         boolean unprocessed = "true".equals(am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
         int src = unprocessed ? MediaRecorder.AudioSource.UNPROCESSED : MediaRecorder.AudioSource.VOICE_RECOGNITION;
-        int min = AudioRecord.getMinBufferSize(FS, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT);
+        int min = AudioRecord.getMinBufferSize(FS, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_FLOAT);
         if (min <= 0) {
             error = "Audio input not available";
             return false;
@@ -265,10 +265,10 @@ final class AudioEngine implements Runnable {
                     .setAudioSource(src)
                     .setAudioFormat(new AudioFormat.Builder()
                             .setSampleRate(FS)
-                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                            .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                             .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                             .build())
-                    .setBufferSizeInBytes(Math.max(min * 4, HOP * 4 * 8))
+                    .setBufferSizeInBytes(Math.max(min * 4, HOP * 2 * 4 * 8))
                     .build();
         } catch (Exception e) {
             Log.w(TAG, "AudioRecord build failed", e);
@@ -303,12 +303,16 @@ final class AudioEngine implements Runnable {
             running = false;
             return;
         }
+        // Recorded in stereo and mixed to mono here: opening a USB sound card in
+        // mono makes Android share a mono stream with every other app (it broke
+        // PanQMX's I/Q while both were open).
         float[] blk = new float[HOP];
+        float[] st = new float[2 * HOP];
         try {
             while (running) {
                 int got = 0;
-                while (got < HOP && running) {
-                    int r = rec.read(blk, got, HOP - got, AudioRecord.READ_BLOCKING);
+                while (got < 2 * HOP && running) {
+                    int r = rec.read(st, got, 2 * HOP - got, AudioRecord.READ_BLOCKING);
                     if (r <= 0) {
                         error = "Audio stopped";
                         running = false;
@@ -317,6 +321,7 @@ final class AudioEngine implements Runnable {
                     got += r;
                 }
                 if (!running) break;
+                for (int i = 0; i < HOP; i++) blk[i] = 0.5f * (st[2 * i] + st[2 * i + 1]);
                 float pk = 0;
                 boolean probing = probeHz > 0;
                 for (int i = 0; i < HOP; i++) {
