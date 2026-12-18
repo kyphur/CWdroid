@@ -395,7 +395,8 @@ final class AudioEngine implements Runnable {
             if (!noiseInit) noise[k] = d;
             else if (d < noise[k]) noise[k] += (d - noise[k]) * 0.1f;     // falls fast in key-up gaps
             else noise[k] += Math.min(d - noise[k], 6f) * 0.004f;          // rises slowly
-            db[N / 2 + k] = d - noise[k];
+            // only look for signals inside the band shown (no hum near 0 Hz, nothing past the waterfall)
+            db[N / 2 + k] = (k >= loBin && k <= hiBin) ? d - noise[k] : -200f;
         }
         noiseInit = true;
         int nb = hiBin - loBin + 1;
