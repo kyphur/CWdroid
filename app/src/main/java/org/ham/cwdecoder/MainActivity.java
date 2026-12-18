@@ -30,6 +30,7 @@ public final class MainActivity extends Activity {
     private android.widget.SeekBar rfBar;
     private LinearLayout rfRow;
     private boolean rfDragging;
+    private Button spkBtn;
     private AutoGain auto;
     private Button autoBtn;
     private CatPort cat;
@@ -102,6 +103,16 @@ public final class MainActivity extends Activity {
         status.setMaxLines(2);
         bar.addView(status, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
 
+        spkBtn = button("Speaker", v -> {
+            boolean on = !prefs.getBoolean("monitor", false);
+            prefs.edit().putBoolean("monitor", on).apply();
+            if (eng != null) {
+                eng.monitorError = null;
+                eng.monitor = on;
+            }
+            showSpeaker();
+        });
+        bar.addView(spkBtn);
         bar.addView(button("Clear", v -> {
             if (eng != null) eng.skim.clearText();
         }));
@@ -229,6 +240,12 @@ public final class MainActivity extends Activity {
         rfBar.setProgress(v);
     }
 
+    private void showSpeaker() {
+        boolean on = prefs.getBoolean("monitor", false);
+        spkBtn.setText(on ? "Speaker ON" : "Speaker");
+        spkBtn.setBackgroundColor(on ? 0xFF1F7A3A : 0xFF2A3546);
+    }
+
     private void textSize(int d) {
         dv.textSp = Math.max(16, Math.min(60, dv.textSp + d));
         prefs.edit().putFloat("textSp", dv.textSp).apply();
@@ -302,6 +319,8 @@ public final class MainActivity extends Activity {
     private void startAudio() {
         if (eng != null) return;
         eng = new AudioEngine(am);
+        eng.monitor = prefs.getBoolean("monitor", false);
+        showSpeaker();
         wf.setEngine(eng);
         dv.setEngine(eng);
         eng.start();
@@ -352,6 +371,13 @@ public final class MainActivity extends Activity {
                     if (!e.usbInput) st += "\nNo USB audio found – plug in the radio's USB cable.";
                     else if (e.levelDb < -60) st += "\nVery low";
                     else if (e.levelDb > -3) st += "\nToo loud – lower RF gain";
+                }
+                if (e.monitorError != null) {
+                    st = e.monitorError;
+                    if (prefs.getBoolean("monitor", false)) {
+                        prefs.edit().putBoolean("monitor", false).apply();
+                        showSpeaker();
+                    }
                 }
                 status.setText(st);
                 CatPort k = cat;

@@ -39,6 +39,86 @@ final class AudioEngine implements Runnable {
 
     private final AudioManager am;
 
+    // ---- monitor: plays the radio audio on the tablet's own speaker
+    /** Operator wants to hear the audio on the tablet. */
+    volatile boolean monitor;
+    /** Set when playback would not stay on the tablet speaker (it is then muted). */
+    volatile String monitorError;
+    private android.media.AudioTrack track;
+    private int routeCheck;
+
+    private static AudioDeviceInfo findSpeaker(AudioManager am) {
+        for (AudioDeviceInfo a : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            if (a.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return a;
+        }
+        return null;
+    }
+
+    /**
+     * Plays a block on the tablet speaker. Never lets it reach the radio:
+     * the radio's USB sound card output is its transmit audio input.
+     */
+    private void monitorBlock(float[] blk) {
+        if (!monitor) {
+            if (track != null) closeTrack();
+            return;
+        }
+        if (track == null) {
+            AudioDeviceInfo spk = findSpeaker(am);
+            if (spk == null) {
+                monitorError = "No tablet speaker found";
+                monitor = false;
+                return;
+            }
+            try {
+                track = new android.media.AudioTrack.Builder()
+                        .setAudioAttributes(new android.media.AudioAttributes.Builder()
+                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setSampleRate(FS)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                                .build())
+                        .setBufferSizeInBytes(HOP * 4 * 4)
+                        .setPerformanceMode(android.media.AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                        .build();
+            } catch (Exception e) {
+                monitorError = "Could not open the tablet speaker";
+                monitor = false;
+                return;
+            }
+            track.setPreferredDevice(spk);
+            track.play();
+            routeCheck = 0;
+            monitorError = null;
+            Log.i(TAG, "Monitor on (tablet speaker)");
+        }
+        // safety: check where the sound really goes, a few times a second
+        if (routeCheck++ % 8 == 4) {
+            AudioDeviceInfo r = track.getRoutedDevice();
+            if (r != null && r.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                Log.w(TAG, "Monitor routed to " + r.getProductName() + " type " + r.getType() + ": muting");
+                monitorError = "Speaker muted: Android sent the sound to " + r.getProductName();
+                monitor = false;
+                closeTrack();
+                return;
+            }
+        }
+        track.write(blk, 0, blk.length, android.media.AudioTrack.WRITE_NON_BLOCKING);
+    }
+
+    private void closeTrack() {
+        try {
+            track.pause();
+            track.flush();
+            track.release();
+        } catch (Exception ignored) {
+        }
+        track = null;
+    }
+
     // ---- probe: envelope of one pitch at 1 kHz, for auto gain
     private volatile double probeHz = -1;
     private double prc = 1, prs = 0, pwc = 1, pws = 0, pl1r, pl1i, pl2r, pl2i;
@@ -245,11 +325,13 @@ final class AudioEngine implements Runnable {
                         writeDump(db2);
                     }
                 }
+                monitorBlock(blk);
                 System.arraycopy(ring, HOP, ring, 0, N - HOP);
                 System.arraycopy(blk, 0, ring, N - HOP, HOP);
                 spectrum();
             }
         } finally {
+            if (track != null) closeTrack();
             try {
                 rec.stop();
             } catch (Exception ignored) {
