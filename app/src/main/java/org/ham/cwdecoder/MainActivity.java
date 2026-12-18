@@ -191,7 +191,7 @@ public final class MainActivity extends Activity {
 
     private void toggleAuto() {
         if (auto != null) {
-            stopAuto();
+            stopAuto(true);
             return;
         }
         if (cat == null || eng == null || cat.rfGain < 0) return;
@@ -205,8 +205,12 @@ public final class MainActivity extends Activity {
     }
 
     private void stopAuto() {
+        stopAuto(false);
+    }
+
+    private void stopAuto(boolean restore) {
         if (auto != null) {
-            auto.cancel();
+            auto.cancel(restore);
             auto = null;
             autoBtn.setText("Auto");
         }
@@ -289,7 +293,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         resumed = false;
         h.removeCallbacks(tick);
-        stopAuto();
+        stopAuto(true);
         stopAudio();
         stopCat();
         super.onPause();

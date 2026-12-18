@@ -109,11 +109,12 @@ final class AutoGain {
         Log.i(AudioEngine.TAG, "AutoGain picked " + STEPS[pick]);
     }
 
-    /** Stops early and puts the gain back where it was. */
-    void cancel() {
+    /** Stops early; with {@code restore}, puts the gain back where it was. */
+    void cancel(boolean restore) {
         if (done) return;
         done = true;
         eng.setProbe(-1);
+        if (restore) cat.setRfGain(startGain);
         status = "";
     }
 }
