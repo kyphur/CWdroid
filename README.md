@@ -4,7 +4,9 @@ A lean CW (Morse code) decoder for Android tablets and phones. Plug your radio i
 
 Built for portable operating (POTA, field days) with a small rig and a tablet or phone, no PC needed.
 
-> **Status:** early development (v0.1). Tested on a Samsung Galaxy Tab S9 with a Yaesu FTDX10, a QRP Labs QMX and a Xiegu X6100. Phone layout added for phones like the Galaxy S23 Ultra, not yet tested on a real phone.
+> **Status:** early development (v0.1). Tested on air on:
+> - a **Samsung Galaxy Tab S9** tablet with a Yaesu FTDX10, a QRP Labs QMX and a Xiegu X6100
+> - a **Samsung Galaxy S23 Ultra** phone with a Xiegu X6100 (stock firmware and x6X00 firmware)
 
 ---
 
@@ -28,7 +30,7 @@ The app recognises the radio from its USB ID and picks the right CAT driver by i
 |---|---|---|---|---|
 | **Yaesu FTDX10** | USB audio | Yes (Enhanced COM port, 38400 baud found automatically) | Yes | |
 | **QRP Labs QMX** | USB audio | Yes | Not yet | If the QMX's IQ mode is on, the app turns it off so you get normal audio. |
-| **Xiegu X6100** | USB audio | Yes (CI-V, port, speed and address found automatically) | Yes | Needs a USB-A connection on the tablet side; see below. |
+| **Xiegu X6100** | USB audio | Yes (CI-V, port, speed and address found automatically) | Yes | Works with the stock firmware and the x6X00 firmware. Needs a USB-A connection on the tablet or phone side; see below. |
 
 Any other radio that appears to Android as a USB sound card will still decode, just without CAT (the lines then show audio pitch in Hz instead of the on-air frequency).
 
