@@ -26,7 +26,10 @@ public final class MainActivity extends Activity {
 
     private AudioManager am;
     private AudioEngine eng;
-    private TextView status, radio;
+    private TextView status, radio, rfLabel;
+    private android.widget.SeekBar rfBar;
+    private LinearLayout rfRow;
+    private boolean rfDragging;
     private CatPort cat;
     private android.hardware.usb.UsbManager um;
     private static final String ACTION_USB_PERM = "org.ham.cwdecoder.USB_PERMISSION";
@@ -104,6 +107,46 @@ public final class MainActivity extends Activity {
         bar.addView(button("A+", v -> textSize(3)));
         root.addView(bar);
 
+        // RF gain row (sets the radio's RF gain over CAT)
+        rfRow = new LinearLayout(this);
+        rfRow.setOrientation(LinearLayout.HORIZONTAL);
+        rfRow.setGravity(Gravity.CENTER_VERTICAL);
+        rfRow.setBackgroundColor(0xFF151A21);
+        rfRow.setPadding(dp(14), 0, dp(14), dp(6));
+        rfLabel = new TextView(this);
+        rfLabel.setTextColor(0xFFDDE6F0);
+        rfLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        rfLabel.setMinWidth(dp(150));
+        rfRow.addView(rfLabel);
+        rfRow.addView(button("−", v -> nudgeRf(-13)));
+        rfBar = new android.widget.SeekBar(this);
+        rfBar.setMax(255);
+        rfBar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF5FE0FF));
+        rfBar.setThumbTintList(android.content.res.ColorStateList.valueOf(0xFFFFD84A));
+        rfBar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar sb, int v, boolean fromUser) {
+                if (fromUser && cat != null) cat.setRfGain(v);
+                rfLabel.setText("RF gain " + Math.round(v * 100 / 255.0) + "%");
+            }
+
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar sb) {
+                rfDragging = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar sb) {
+                rfDragging = false;
+            }
+        });
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, dp(48), 1);
+        sl.leftMargin = dp(8);
+        rfRow.addView(rfBar, sl);
+        rfRow.addView(button("+", v -> nudgeRf(13)));
+        rfRow.setVisibility(View.GONE);
+        root.addView(rfRow);
+
         wf = new WaterfallView(this);
         root.addView(wf, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(170)));
 
@@ -139,6 +182,13 @@ public final class MainActivity extends Activity {
         b.setLayoutParams(lp);
         b.setMinWidth(dp(64));
         return b;
+    }
+
+    private void nudgeRf(int d) {
+        if (cat == null || cat.rfGain < 0) return;
+        int v = Math.max(0, Math.min(255, cat.rfGain + d));
+        cat.setRfGain(v);
+        rfBar.setProgress(v);
     }
 
     private void textSize(int d) {
@@ -262,10 +312,14 @@ public final class MainActivity extends Activity {
                     st = (e.usbInput ? "USB audio" : "Tablet mic") + "  " + Math.round(e.levelDb) + " dB";
                     if (!e.usbInput) st += "\nNo USB audio found – plug in the radio's USB cable.";
                     else if (e.levelDb < -60) st += "\nVery low";
-                    else if (e.levelDb > -1) st += "\nToo loud – turn RF gain down";
+                    else if (e.levelDb > -3) st += "\nToo loud – lower RF gain";
                 }
                 status.setText(st);
                 CatPort k = cat;
+                boolean rfOk = k != null && k.status == null && k.rfGain >= 0;
+                rfRow.setVisibility(rfOk ? View.VISIBLE : View.GONE);
+                if (rfOk && !rfDragging && System.currentTimeMillis() - k.rfSetAt > 1000
+                        && rfBar.getProgress() != k.rfGain) rfBar.setProgress(k.rfGain);
                 if (k == null) radio.setText("");
                 else if (k.status != null) {
                     radio.setText("");
@@ -287,7 +341,7 @@ public final class MainActivity extends Activity {
     private void logState(AudioEngine e) {
         StringBuilder sb = new StringBuilder();
         CatPort k = cat;
-        if (k != null) sb.append("cat=").append(k.status != null ? k.status : k.dialHz + " " + CatPort.modeName(k.mode) + " pitch " + k.pitchHz).append(' ');
+        if (k != null) sb.append("cat=").append(k.status != null ? k.status : k.dialHz + " " + CatPort.modeName(k.mode) + " pitch " + k.pitchHz + " rf " + k.rfGain).append(' ');
         sb.append("in=").append(e.inputName).append(" lvl=").append(Math.round(e.levelDb)).append("dB");
         for (CwSkimmer.Channel c : e.skim.ch) {
             if (!c.active) continue;

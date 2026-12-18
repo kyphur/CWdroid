@@ -11,10 +11,11 @@ import android.util.Log;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Read-only Yaesu CAT over the radio's Silicon Labs CP2105 USB serial chip.
+ * Yaesu CAT over the radio's Silicon Labs CP2105 USB serial chip.
  *
- * Only ever sends the query commands ID; FA; MD0; KP; (no set commands,
- * nothing that can tune or transmit). Finds the CAT port and baud rate by
+ * Sends the queries ID; FA; MD0; KP; RG0; and ONE set command: RG0nnn;
+ * (RF gain, 0-255), only when the operator moves the app's RF gain slider.
+ * Nothing that can tune, change mode or transmit. Finds the CAT port and baud rate by
  * trying each until the radio answers ID;.
  */
 final class CatPort implements Runnable {
@@ -28,6 +29,18 @@ final class CatPort implements Runnable {
     volatile int pitchHz = 700;    // CW pitch from KP
     volatile String status = "Radio: looking for CAT…";
     volatile boolean ok;
+    /** Radio's RF gain 0-255 as last read, -1 = unknown. */
+    volatile int rfGain = -1;
+    /** RF gain the operator asked for, -1 = none pending. */
+    private volatile int wantRf = -1;
+    /** Time of the last RF gain change from the app (to not fight the slider with stale reads). */
+    volatile long rfSetAt;
+
+    /** Asks the radio for this RF gain (0-255). The only command that changes anything. */
+    void setRfGain(int v) {
+        wantRf = Math.max(0, Math.min(255, v));
+        rfSetAt = System.currentTimeMillis();
+    }
 
     private final UsbManager um;
     private final UsbDevice dev;
@@ -163,9 +176,22 @@ final class CatPort implements Runnable {
         ok = true;
         int fails = 0;
         while (running) {
+            int w = wantRf;
+            if (w >= 0) {
+                wantRf = -1;
+                send(String.format(java.util.Locale.US, "RG0%03d;", w));
+                rfGain = w;
+            }
             String fa = query("FA;", "FA");
             String md = query("MD0;", "MD");
             String kp = query("KP;", "KP");
+            String rg = query("RG0;", "RG0");
+            if (rg != null && rg.length() >= 6 && wantRf < 0 && System.currentTimeMillis() - rfSetAt > 1000) {
+                try {
+                    rfGain = Integer.parseInt(rg.substring(3).trim());
+                } catch (NumberFormatException ignored) {
+                }
+            }
             if (fa == null) {
                 if (++fails > 5) status = "Radio: CAT not answering";
             } else {
@@ -184,7 +210,7 @@ final class CatPort implements Runnable {
                 status = null;
             }
             try {
-                Thread.sleep(250);
+                for (int i = 0; i < 10 && running && wantRf < 0; i++) Thread.sleep(25);
             } catch (InterruptedException ignored) {
             }
         }
