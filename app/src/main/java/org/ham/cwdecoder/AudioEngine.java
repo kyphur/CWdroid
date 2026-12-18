@@ -1,0 +1,228 @@
+package org.ham.cwdecoder;
+
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+import android.util.Log;
+
+/**
+ * Records the radio's audio (48 kHz mono) and feeds the CW skimmer.
+ *
+ * Every {@link #HOP} samples (30 times a second) it also makes an audio
+ * spectrum, which the skimmer uses to find signals and the screen shows as
+ * a waterfall.
+ */
+final class AudioEngine implements Runnable {
+    static final String TAG = "CWDEC";
+    static final int FS = 48000;
+    static final int N = 4096;          // FFT size: 11.7 Hz bins
+    static final int HOP = 1600;        // 30 frames a second
+    /** Audio band shown and searched, Hz. */
+    static final int LO_HZ = 200, HI_HZ = 2800;
+    /** Middle of the searched band; the skimmer looks within ±WINDOW_HZ of it. */
+    private static final int CENTRE_HZ = (LO_HZ + HI_HZ) / 2;
+
+    final CwSkimmer skim = new CwSkimmer();
+
+    volatile String inputName = "";
+    volatile boolean usbInput;
+    volatile float levelDb = -120;      // peak level, dB below full scale
+    volatile String error;
+    volatile long frames;
+
+    /** Latest spectrum row for the waterfall, LO_HZ..HI_HZ (dB above floor). */
+    final float[] row;
+    final int loBin = (int) Math.floor((double) LO_HZ * N / FS);
+    final int hiBin = (int) Math.ceil((double) HI_HZ * N / FS);
+
+    private final AudioManager am;
+    private volatile boolean running;
+    private Thread thread;
+    private AudioRecord rec;
+
+    private final float[] window = new float[N];
+    private final float[] re = new float[N], im = new float[N];
+    private final float[] cosT = new float[N / 2], sinT = new float[N / 2];
+    private final int[] rev = new int[N];
+    private final float[] avg = new float[N];
+    private final float[] db = new float[N];     // ordered -fs/2..fs/2 for the skimmer
+    private final float[] ring = new float[N];
+    /** Per-pitch noise level (dB): follows the quiet gaps, so filter shapes and hiss cancel out. */
+    private final float[] noise = new float[N / 2];
+    private boolean noiseInit;
+
+    AudioEngine(AudioManager am) {
+        this.am = am;
+        row = new float[hiBin - loBin + 1];
+        for (int i = 0; i < N; i++) window[i] = (float) (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1)));
+        for (int i = 0; i < N / 2; i++) {
+            double a = -2 * Math.PI * i / N;
+            cosT[i] = (float) Math.cos(a);
+            sinT[i] = (float) Math.sin(a);
+        }
+        int bits = Integer.numberOfTrailingZeros(N);
+        for (int i = 0; i < N; i++) rev[i] = Integer.reverse(i) >>> (32 - bits);
+    }
+
+    void start() {
+        if (running) return;
+        running = true;
+        thread = new Thread(this, "cw-audio");
+        thread.setPriority(Thread.MAX_PRIORITY);
+        thread.start();
+    }
+
+    void stop() {
+        running = false;
+        if (thread != null) {
+            try {
+                thread.join(1000);
+            } catch (InterruptedException ignored) {
+            }
+            thread = null;
+        }
+    }
+
+    static AudioDeviceInfo findUsbInput(AudioManager am) {
+        for (AudioDeviceInfo a : am.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+            int t = a.getType();
+            if (t == AudioDeviceInfo.TYPE_USB_DEVICE || t == AudioDeviceInfo.TYPE_USB_HEADSET) return a;
+        }
+        return null;
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private boolean open() {
+        AudioDeviceInfo dev = findUsbInput(am);
+        boolean unprocessed = "true".equals(am.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
+        int src = unprocessed ? MediaRecorder.AudioSource.UNPROCESSED : MediaRecorder.AudioSource.VOICE_RECOGNITION;
+        int min = AudioRecord.getMinBufferSize(FS, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT);
+        if (min <= 0) {
+            error = "Audio input not available";
+            return false;
+        }
+        try {
+            rec = new AudioRecord.Builder()
+                    .setAudioSource(src)
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setSampleRate(FS)
+                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                            .build())
+                    .setBufferSizeInBytes(Math.max(min * 4, HOP * 4 * 8))
+                    .build();
+        } catch (Exception e) {
+            Log.w(TAG, "AudioRecord build failed", e);
+            error = "Could not open audio: " + e.getMessage();
+            return false;
+        }
+        if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+            rec.release();
+            rec = null;
+            error = "Could not open audio";
+            return false;
+        }
+        if (dev != null) rec.setPreferredDevice(dev);
+        try {
+            rec.startRecording();
+        } catch (Exception e) {
+            rec.release();
+            rec = null;
+            error = "Could not start recording";
+            return false;
+        }
+        usbInput = dev != null;
+        inputName = dev != null ? String.valueOf(dev.getProductName()) : "tablet microphone";
+        error = null;
+        Log.i(TAG, "Audio opened: " + inputName + (unprocessed ? " (unprocessed)" : " (voice recognition)"));
+        return true;
+    }
+
+    @Override
+    public void run() {
+        if (!open()) {
+            running = false;
+            return;
+        }
+        float[] blk = new float[HOP];
+        try {
+            while (running) {
+                int got = 0;
+                while (got < HOP && running) {
+                    int r = rec.read(blk, got, HOP - got, AudioRecord.READ_BLOCKING);
+                    if (r <= 0) {
+                        error = "Audio stopped";
+                        running = false;
+                        break;
+                    }
+                    got += r;
+                }
+                if (!running) break;
+                float pk = 0;
+                for (int i = 0; i < HOP; i++) {
+                    float x = blk[i];
+                    skim.sample(x, 0);
+                    float a = Math.abs(x);
+                    if (a > pk) pk = a;
+                }
+                levelDb = (float) (20 * Math.log10(pk + 1e-9));
+                System.arraycopy(ring, HOP, ring, 0, N - HOP);
+                System.arraycopy(blk, 0, ring, N - HOP, HOP);
+                spectrum();
+            }
+        } finally {
+            try {
+                rec.stop();
+            } catch (Exception ignored) {
+            }
+            rec.release();
+            rec = null;
+        }
+    }
+
+    private void spectrum() {
+        for (int i = 0; i < N; i++) {
+            re[rev[i]] = ring[i] * window[i];
+            im[rev[i]] = 0;
+        }
+        for (int size = 2; size <= N; size <<= 1) {
+            int half = size >> 1, step = N / size;
+            for (int start = 0; start < N; start += size) {
+                for (int k = 0; k < half; k++) {
+                    float c = cosT[k * step], s = sinT[k * step];
+                    int a = start + k, b = a + half;
+                    float tr = re[b] * c - im[b] * s;
+                    float ti = re[b] * s + im[b] * c;
+                    re[b] = re[a] - tr;
+                    im[b] = im[a] - ti;
+                    re[a] += tr;
+                    im[a] += ti;
+                }
+            }
+        }
+        // positive frequencies only (real audio); the negative half is left empty
+        for (int k = 0; k < N / 2; k++) {
+            float p = re[k] * re[k] + im[k] * im[k];
+            avg[k] += (p - avg[k]) * 0.5f;
+        }
+        // each bin minus its own noise level: what sticks up is a signal
+        java.util.Arrays.fill(db, -200f);
+        for (int k = 0; k < N / 2; k++) {
+            float d = (float) (10 * Math.log10(avg[k] + 1e-20));
+            if (!noiseInit) noise[k] = d;
+            else if (d < noise[k]) noise[k] += (d - noise[k]) * 0.1f;     // falls fast in key-up gaps
+            else noise[k] += Math.min(d - noise[k], 6f) * 0.004f;          // rises slowly
+            db[N / 2 + k] = d - noise[k];
+        }
+        noiseInit = true;
+        int nb = hiBin - loBin + 1;
+        // 0 Hz is bin N/2; the searched centre is CENTRE_HZ above it. Floor is 0 dB after whitening.
+        skim.frame(db, 0, 0, CENTRE_HZ);
+        synchronized (row) {
+            for (int k = 0; k < nb; k++) row[k] = db[N / 2 + loBin + k];
+        }
+        frames++;
+    }
+}

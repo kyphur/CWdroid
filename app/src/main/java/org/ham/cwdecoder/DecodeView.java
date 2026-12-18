@@ -1,0 +1,99 @@
+package org.ham.cwdecoder;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.view.View;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** One line per signal: pitch, speed, likely callsign, then the decoded text. */
+final class DecodeView extends View {
+    private AudioEngine eng;
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float dp;
+    float textSp = 30;
+
+    DecodeView(Context c) {
+        super(c);
+        dp = getResources().getDisplayMetrics().density;
+    }
+
+    void setEngine(AudioEngine e) {
+        eng = e;
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        int W = getWidth(), H = getHeight();
+        c.drawColor(0xFF0B0E12);
+        AudioEngine e = eng;
+        float pad = 12 * dp;
+        if (e == null) return;
+
+        List<Integer> show = new ArrayList<>();
+        CwSkimmer.Channel[] ch = e.skim.ch;
+        for (int i = 0; i < ch.length; i++) if (ch[i].active && ch[i].showable()) show.add(i);
+        show.sort((a, b) -> Long.compare(ch[a].absHz, ch[b].absHz));
+
+        if (show.isEmpty()) {
+            p.setTypeface(Typeface.DEFAULT);
+            p.setTextSize(22 * dp);
+            p.setColor(0xFFDDE6F0);
+            String msg = e.error != null ? e.error : "Listening for CW…";
+            c.drawText(msg, pad, pad + 28 * dp, p);
+            p.setTextSize(17 * dp);
+            p.setColor(0xFFA8B4C4);
+            c.drawText("Signals between " + AudioEngine.LO_HZ + " and " + AudioEngine.HI_HZ
+                    + " Hz in the audio get a line each.", pad, pad + 60 * dp, p);
+            return;
+        }
+
+        float ts = textSp * dp;
+        float lineH = ts * 1.9f;
+        float y = pad;
+        float labelW = 130 * dp;
+        for (int idx : show) {
+            if (y + lineH > H) break;
+            CwSkimmer.Channel k = ch[idx];
+            int col = WaterfallView.COLORS[idx];
+            // colour tab matching the waterfall marker
+            p.setColor(col);
+            c.drawRect(pad, y + 4 * dp, pad + 6 * dp, y + lineH - 8 * dp, p);
+            // pitch and speed
+            p.setTypeface(Typeface.DEFAULT_BOLD);
+            p.setTextSize(18 * dp);
+            p.setColor(col);
+            c.drawText(k.absHz + " Hz", pad + 14 * dp, y + 22 * dp, p);
+            p.setTypeface(Typeface.DEFAULT);
+            p.setColor(0xFFDDE6F0);
+            int wpm = k.dec.wpm;
+            c.drawText(wpm > 0 ? wpm + " wpm" : "– wpm", pad + 14 * dp, y + 46 * dp, p);
+            // call guess
+            String text = k.dec.text;
+            String call = CallGuess.guess(text);
+            float x = pad + labelW;
+            p.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+            p.setTextSize(ts);
+            if (call != null) {
+                p.setColor(0xFFFFD84A);
+                c.drawText(call, x, y + ts * 1.15f, p);
+                x += p.measureText(call + "  ");
+            }
+            // text: the newest part that fits
+            p.setTypeface(Typeface.MONOSPACE);
+            p.setColor(Color.WHITE);
+            float avail = W - x - pad;
+            int n = p.breakText(text, false, avail, null);
+            String tail = text.substring(text.length() - n);
+            c.drawText(tail, x, y + ts * 1.15f, p);
+            // separator
+            p.setColor(0xFF2A3340);
+            c.drawRect(pad, y + lineH - 2 * dp, W - pad, y + lineH - dp, p);
+            y += lineH;
+        }
+    }
+}
