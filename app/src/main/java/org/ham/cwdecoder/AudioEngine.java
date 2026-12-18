@@ -46,6 +46,10 @@ final class AudioEngine implements Runnable {
     volatile String monitorError;
     private android.media.AudioTrack track;
     private int routeCheck;
+    // speaker levelling, so a quiet radio (QMX) is as loud as a hot one (FTDX10)
+    private float monGain = 1f;
+    private final float[] monBuf = new float[HOP];
+    private static final float MON_TARGET = 0.25f, MON_MAX_GAIN = 300f;
 
     private static AudioDeviceInfo findSpeaker(AudioManager am) {
         for (AudioDeviceInfo a : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
@@ -106,7 +110,18 @@ final class AudioEngine implements Runnable {
                 return;
             }
         }
-        track.write(blk, 0, blk.length, android.media.AudioTrack.WRITE_NON_BLOCKING);
+        // level the volume: gain falls fast on loud audio, rises slowly (about 6 dB/s)
+        float pk = 1e-6f;
+        for (float x : blk) pk = Math.max(pk, Math.abs(x));
+        float want = Math.min(MON_MAX_GAIN, MON_TARGET / pk);
+        float g0 = monGain;
+        monGain = want < monGain ? want : Math.min(want, monGain * 1.07f);
+        for (int i = 0; i < blk.length; i++) {
+            float g = g0 + (monGain - g0) * i / blk.length;
+            float y = blk[i] * g;
+            monBuf[i] = y > 0.9f ? 0.9f : (y < -0.9f ? -0.9f : y);
+        }
+        track.write(monBuf, 0, blk.length, android.media.AudioTrack.WRITE_NON_BLOCKING);
     }
 
     private void closeTrack() {
