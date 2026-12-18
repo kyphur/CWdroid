@@ -30,7 +30,7 @@ The app recognises the radio from its USB ID and picks the right CAT driver by i
 |---|---|---|---|---|
 | **Yaesu FTDX10** | USB audio | Yes (Enhanced COM port, 38400 baud found automatically) | Yes | |
 | **QRP Labs QMX** | USB audio | Yes | Not yet | If the QMX's IQ mode is on, the app turns it off so you get normal audio. |
-| **Xiegu X6100** | USB audio | Yes (CI-V, port, speed and address found automatically) | Yes | Works with the stock firmware and the x6X00 firmware. Needs a USB-A connection on the tablet or phone side; see below. |
+| **Xiegu X6100** | USB audio | Yes (CI-V, port, speed and address found automatically) | Yes | Works with the stock firmware and the x6X00 firmware. A plain USB-C to USB-C cable does not work; it needs a small adapter, see [Hookup](#hookup). |
 
 Any other radio that appears to Android as a USB sound card will still decode, just without CAT (the lines then show audio pitch in Hz instead of the on-air frequency).
 
@@ -48,7 +48,11 @@ It never sends any command that transmits. On the X6100 the serial port's DTR an
 You need an Android tablet or phone with USB host (OTG) support, Android 13 or newer.
 
 - **FTDX10 / QMX:** one USB cable from the radio to the tablet's USB-C port. For the FTDX10 that's its USB-B port; the QMX's USB-C to USB-C works directly.
-- **Xiegu X6100:** a direct USB-C to USB-C cable does **not** work: the X6100's USB-C port doesn't announce itself, so the tablet never sees it. Plug the tablet side into a **USB-A** socket instead, for example a USB-C (male) to USB-A (female) OTG adapter or hub, then a USB-A to USB-C cable to the X6100's DEV port.
+- **Xiegu X6100:** a plain USB-C to USB-C cable from the tablet or phone to the radio does **not** work. The tablet or phone never sees the radio. (When two USB-C devices are connected, each one has to identify itself before the link starts, and the X6100's USB-C port doesn't.) Connect it this way instead:
+
+  **Tablet or phone (USB-C port) → OTG adapter → USB-A to USB-C cable → X6100's DEV port**
+
+  The OTG adapter is a small, common part with a **USB-C plug** on one end (into the tablet or phone) and a **full-size USB-A socket** on the other. A USB-C hub that has a USB-A socket works too. The USB-A to USB-C cable is an ordinary charging/data cable: the USB-A end plugs into the adapter, the USB-C end into the radio.
 
 When the radio is plugged in, Android asks to let the app use the USB device and record audio. Allow both (tick **Always allow** for the USB device).
 
